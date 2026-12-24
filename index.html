@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Трекер рук и распознаватель жестов</title>
+    <!-- Подключение Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Подключение шрифта Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- Подключение библиотек MediaPipe через CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        neonCyan: '#00f2fe',
+                        neonPurple: '#a855f7',
+                        neonPink: '#ec4899',
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* Базовые стили и стеклянный эффект (Glassmorphism) */
+        body {
+            background-color: #090d16;
+            background-image: 
+                radial-gradient(at 0% 0%, rgba(0, 242, 254, 0.08) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(168, 85, 247, 0.1) 0px, transparent 50%);
+            color: #f8fafc;
+            min-height: 100vh;
+            overflow-x: hidden;
+        }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.65);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        .neon-glow-cyan {
+            box-shadow: 0 0 20px rgba(0, 242, 254, 0.25);
+        }
+
+        .neon-glow-purple {
+            box-shadow: 0 0 20px rgba(168, 85, 247, 0.25);
+        }
+
+        /* Зеркальное отображение канваса и скрытого видео */
+        .mirror {
+            transform: scaleX(-1);
+        }
+
+        /* Кастомный скроллбар для истории */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.5);
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.3);
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(0, 242, 254, 0.5);
+        }
+
+        /* Анимация появления новых записей в истории */
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(-8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-slide-in {
+            animation: slideIn 0.25s ease-out forwards;
+        }
+
+        /* Переключатель (Toggle Switch) */
+        .toggle-checkbox:checked {
+            right: 0;
+            border-color: #00f2fe;
+        }
+        .toggle-checkbox:checked + .toggle-label {
+            background-color: rgba(0, 242, 254, 0.3);
+            border-color: #00f2fe;
+        }
+    </style>
+</head>
+<body class="p-3 sm:p-5 lg:p-6 antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
+
+    <div class="max-w-7xl mx-auto flex flex-col gap-5">
+        
+        <!-- Шапка приложения -->
+        <header class="glass-panel rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5 text-center sm:text-left">
+                <div class="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500/20 to-purple-600/20 border border-cyan-400/30 flex items-center justify-center text-2xl neon-glow-cyan">
+                    🖐️
+                </div>
+                <div>
+                    <h1 class="text-xl sm:text-2xl font-bold bg-gradient-to-r from-cyan-300 via-white to-purple-300 bg-clip-text text-transparent">
+                        Трекер рук и жестов
+                    </h1>
+                    <p class="text-xs sm:text-sm text-slate-400">
+                        Отслеживание 21 точки обеих рук в реальном времени (MediaPipe AI)
+                    </p>
+                </div>
+            </div>
+
+            <!-- Кнопка управления камерой -->
+            <div class="flex items-center gap-3 w-full sm:w-auto justify-center">
+                <div id="statusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs font-medium text-slate-300">
+                    <span id="statusDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+                    <span id="statusText">Камера выключена</span>
+                </div>
+                <button id="toggleCameraBtn" class="px-5 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 flex items-center gap-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 shadow-lg shadow-cyan-500/25 active:scale-95">
+                    <svg id="cameraIconOn" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                    </svg>
+                    <span id="cameraBtnText">Включить камеру</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Основная сетка контента -->
+        <main class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            
+            <!-- Левая колонка: Видео/Канвас и настройки (8 из 12 колонок на десктопе) -->
+            <section class="lg:col-span-8 flex flex-col gap-4">
+                
+                <!-- Контейнер с видеопотоком и канвасом -->
+                <div class="glass-panel rounded-2xl p-2 sm:p-3 relative overflow-hidden">
+                    <div id="canvasContainer" class="relative w-full aspect-[4/3] sm:aspect-video bg-slate-950/90 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800">
+                        
+                        <!-- Скрытый элемент видео для захвата потока -->
+                        <video id="inputVideo" class="hidden" playsinline autoplay muted></video>
+                        
+                        <!-- Канвас для отрисовки видео и неонового скелета -->
+                        <canvas id="outputCanvas" class="w-full h-full object-contain mirror"></canvas>
+
+                        <!-- Заглушка, когда камера выключена -->
+                        <div id="placeholderOverlay" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/85 backdrop-blur-sm transition-opacity duration-300">
+                            <div class="w-20 h-20 mb-4 rounded-2xl bg-slate-900 border border-slate-700/80 flex items-center justify-center text-4xl shadow-inner">
+                                📷
+                            </div>
+                            <h2 class="text-lg font-semibold text-white mb-1">Готов к распознаванию</h2>
+                            <p class="text-sm text-slate-400 max-w-sm">
+                                Нажмите «Включить камеру», чтобы начать отслеживание движений ваших рук и определение жестов в реальном времени.
+                            </p>
+                        </div>
+
+                        <!-- Сообщение об ошибке доступа к камере -->
+                        <div id="errorOverlay" class="hidden absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/95 backdrop-blur-md z-20">
+                            <div class="w-16 h-16 mb-3 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-3xl text-red-400">
+                                ⚠️
+                            </div>
+                            <h3 class="text-lg font-bold text-red-300 mb-2">Ошибка доступа к камере</h3>
+                            <p id="errorMessage" class="text-sm text-slate-300 max-w-md mb-4">
+                                Не удалось получить доступ к веб-камере. Проверьте разрешения браузера и убедитесь, что камера не занята другим приложением.
+                            </p>
+                            <button id="retryBtn" class="px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 text-sm font-medium transition">
+                                Попробовать снова
+                            </button>
+                        </div>
+
+                        <!-- Индикатор загрузки модели MediaPipe -->
+                        <div id="loadingOverlay" class="hidden absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/85 backdrop-blur-sm z-10">
+                            <div class="w-10 h-10 border-4 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin mb-3"></div>
+                            <p class="text-sm font-medium text-cyan-200">Загрузка нейросети MediaPipe Hands...</p>
+                        </div>
+
+                    </div>
+
+                    <!-- Панель переключателей под экраном -->
+                    <div class="mt-3 px-2 py-1 flex flex-wrap items-center justify-between gap-4 text-sm">
+                        <div class="flex flex-wrap items-center gap-5">
+                            <!-- Переключатель: Показывать скелет -->
+                            <label class="flex items-center gap-2.5 cursor-pointer select-none group">
+                                <input id="toggleSkeleton" type="checkbox" checked class="w-4 h-4 accent-cyan-400 rounded cursor-pointer">
+                                <span class="text-slate-300 group-hover:text-white transition">Показывать скелет</span>
+                            </label>
+
+                            <!-- Переключатель: Показывать видеофон -->
+                            <label class="flex items-center gap-2.5 cursor-pointer select-none group">
+                                <input id="toggleVideoBg" type="checkbox" checked class="w-4 h-4 accent-purple-400 rounded cursor-pointer">
+                                <span class="text-slate-300 group-hover:text-white transition">Видеофон (выкл = только скелет)</span>
+                            </label>
+                        </div>
+
+                        <div class="text-xs text-slate-400 flex items-center gap-3">
+                            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_8px_#00f2fe]"></span> Левая</span>
+                            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-purple-400 shadow-[0_0_8px_#a855f7]"></span> Правая</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Шпаргалка по поддерживаемым жестам -->
+                <div class="glass-panel rounded-2xl p-4">
+                    <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Распознаваемые жесты</h3>
+                    <div class="flex flex-wrap gap-2 text-xs">
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">✋ Открытая ладонь</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">✊ Кулак</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">👍 Класс</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">👎 Не нравится</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">✌️ Мир / Победа</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">☝️ Указательный вверх</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">🤟 Любовь / Рок</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">👌 ОК</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">🤙 Позвони мне</span>
+                        <span class="px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 text-slate-200">🔢 Счёт 1–5</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Правая колонка: Распознанные жесты и журнал (4 из 12 колонок на десктопе) -->
+            <aside class="lg:col-span-4 flex flex-col gap-4">
+                
+                <!-- Карточка: Левая рука -->
+                <div id="leftHandCard" class="glass-panel rounded-2xl p-4 border-l-4 border-l-cyan-400 transition-all duration-300">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider text-cyan-400">Левая рука</span>
+                        <span id="leftFingerCount" class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                            Пальцев: 0
+                        </span>
+                    </div>
+                    <div class="flex items-center gap-4 py-2">
+                        <div id="leftGestureEmoji" class="w-16 h-16 rounded-2xl bg-slate-900/90 border border-slate-700/80 flex items-center justify-center text-4xl shadow-inner transition-transform duration-200">
+                            —
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <div id="leftGestureName" class="text-lg font-bold text-white truncate">Не обнаружена</div>
+                            <div id="leftGestureDesc" class="text-xs text-slate-400 mt-0.5">Покажите руку в кадре</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Карточка: Правая рука -->
+                <div id="rightHandCard" class="glass-panel rounded-2xl p-4 border-l-4 border-l-purple-400 transition-all duration-300">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider text-purple-400">Правая рука</span>
+                        <span id="rightFingerCount" class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                            Пальцев: 0
+                        </span>
+                    </div>
+                    <div class="flex items-center gap-4 py-2">
+                        <div id="rightGestureEmoji" class="w-16 h-16 rounded-2xl bg-slate-900/90 border border-slate-700/80 flex items-center justify-center text-4xl shadow-inner transition-transform duration-200">
+                            —
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <div id="rightGestureName" class="text-lg font-bold text-white truncate">Не обнаружена</div>
+                            <div id="rightGestureDesc" class="text-xs text-slate-400 mt-0.5">Покажите руку в кадре</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Журнал (история) последних жестов -->
+                <div class="glass-panel rounded-2xl p-4 flex flex-col flex-1 min-h-[260px] max-h-[380px]">
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                            <span>🕒</span> История жестов
+                        </h3>
+                        <button id="clearHistoryBtn" class="text-xs text-slate-400 hover:text-cyan-300 transition px-2 py-1 rounded-lg hover:bg-slate-800/80">
+                            Очистить
+                        </button>
+                    </div>
+                    
+                    <div id="historyList" class="flex-1 overflow-y-auto pr-1 flex flex-col gap-2">
+                        <div id="emptyHistory" class="text-center text-xs text-slate-500 py-8">
+                            История пока пуста. Покажите жест перед камерой.
+                        </div>
+                    </div>
+                </div>
+
+            </aside>
+        </main>
+    </div>
+
+    <script>
+        /**
+         * Основная логика приложения:
+         * 1. Инициализация элементов DOM и состояния.
+         * 2. Настройка MediaPipe Hands и захвата веб-камеры.
+         * 3. Геометрический анализ 21 ключевой точки для распознавания жестов.
+         * 4. Отрисовка неонового скелета и обновление интерфейса / журнала истории.
+         */
+
+        // Элементы DOM
+        const videoElement = document.getElementById('inputVideo');
+        const canvasElement = document.getElementById('outputCanvas');
+        const canvasCtx = canvasElement.getContext('2d');
+
+        const toggleCameraBtn = document.getElementById('toggleCameraBtn');
+        const cameraBtnText = document.getElementById('cameraBtnText');
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+
+        const placeholderOverlay = document.getElementById('placeholderOverlay');
+        const errorOverlay = document.getElementById('errorOverlay');
+        const errorMessage = document.getElementById('errorMessage');
+        const retryBtn = document.getElementById('retryBtn');
+        const loadingOverlay = document.getElementById('loadingOverlay');
+
+        const toggleSkeleton = document.getElementById('toggleSkeleton');
+        const toggleVideoBg = document.getElementById('toggleVideoBg');
+
+        // Карточки рук
+        const leftEls = {
+            card: document.getElementById('leftHandCard'),
+            emoji: document.getElementById('leftGestureEmoji'),
+            name: document.getElementById('leftGestureName'),
+            desc: document.getElementById('leftGestureDesc'),
+            count: document.getElementById('leftFingerCount'),
+        };
+        const rightEls = {
+            card: document.getElementById('rightHandCard'),
+            emoji: document.getElementById('rightGestureEmoji'),
+            name: document.getElementById('rightGestureName'),
+            desc: document.getElementById('rightGestureDesc'),
+            count: document.getElementById('rightFingerCount'),
+        };
+
+        const historyList = document.getElementById('historyList');
+        const emptyHistory = document.getElementById('emptyHistory');
+        const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+
+        // Состояние приложения
+        let isCameraActive = false;
+        let cameraInstance = null;
+        let handsInstance = null;
+        let mediaStream = null;
+        let isModelLoaded = false;
+
+        // Хранение последнего зафиксированного жеста для защиты от спама в истории
+        const lastLoggedGesture = {
+            Left: { key: null, time: 0 },
+            Right: { key: null, time: 0 }
+        };
+
+        // Вспомогательная функция: евклидово расстояние между двумя точками
+        function getDistance(p1, p2) {
+            return Math.hypot(p1.x - p2.x, p1.y - p2.y);
+        }
+
+        /**
+         * Определение поднятых пальцев и распознавание жеста на основе 21 landmark.
+         * @param {Array} lm - Массив из 21 нормализованной координаты руки.
+         * @returns {Object} { key, emoji, name, desc, count }
+         */
+        function recognizeGesture(lm) {
+            const wrist = lm[0];
+
+            // Проверка 4 пальцев (указательный, средний, безымянный, мизинец)
+            // Палец считается поднятым, если его кончик дальше от запястья, чем средний сустав (PIP)
+            const isIndexUp  = getDistance(lm[8], wrist)  > getDistance(lm[6], wrist)  * 1.12;
+            const isMiddleUp = getDistance(lm[12], wrist) > getDistance(lm[10], wrist) * 1.12;
+            const isRingUp   = getDistance(lm[16], wrist) > getDistance(lm[14], wrist) * 1.12;
+            const isPinkyUp  = getDistance(lm[20], wrist) > getDistance(lm[18], wrist) * 1.12;
+
+            // Проверка большого пальца (расстояние от кончика до основания мизинца / указательного)
+            const palmSize = getDistance(lm[0], lm[9]) || 0.001;
+            const thumbTipToPinkyBase = getDistance(lm[4], lm[17]);
+            const thumbIpToPinkyBase  = getDistance(lm[3], lm[17]);
+            const isThumbExtended = (thumbTipToPinkyBase > thumbIpToPinkyBase * 1.12) &&
+                                    (getDistance(lm[4], lm[5]) > palmSize * 0.42);
+
+            // Подсчет общего количества поднятых пальцев
+            const fingersCount = [isThumbExtended, isIndexUp, isMiddleUp, isRingUp, isPinkyUp].filter(Boolean).length;
+
+            // Расстояние между кончиками большого и указательного пальцев (для жеста "ОК")
+            const thumbIndexDist = getDistance(lm[4], lm[8]);
+            const isOkPinch = thumbIndexDist < palmSize * 0.36;
+
+            // 1. Жест 👌 ОК
+            if (isOkPinch && isMiddleUp && isRingUp && isPinkyUp) {
+                return { key: 'ok', emoji: '👌', name: 'ОК (Окей)', desc: 'Всё отлично!', count: fingersCount };
+            }
+
+            // 2. Жесты 👍 Класс и 👎 Не нравится (только большой палец вытянут)
+            if (isThumbExtended && !isIndexUp && !isMiddleUp && !isRingUp && !isPinkyUp) {
+                const thumbDirY = lm[4].y - lm[2].y; // отрицательное = вверх, положительное = вниз
+                if (thumbDirY < -0.04) {
+                    return { key: 'thumbs_up', emoji: '👍', name: 'Класс', desc: 'Палец вверх', count: 1 };
+                } else if (thumbDirY > 0.04) {
+                    return { key: 'thumbs_down', emoji: '👎', name: 'Не нравится', desc: 'Палец вниз', count: 1 };
+                }
+            }
+
+            // 3. Жест ✊ Кулак
+            if (!isThumbExtended && !isIndexUp && !isMiddleUp && !isRingUp && !isPinkyUp) {
+                return { key: 'fist', emoji: '✊', name: 'Кулак', desc: 'Все пальцы сжаты (0)', count: 0 };
+            }
+
+            // 4. Жест 🤙 Позвони мне (Shaka)
+            if (isThumbExtended && !isIndexUp && !isMiddleUp && !isRingUp && isPinkyUp) {
+                return { key: 'shaka', emoji: '🤙', name: 'Позвони мне', desc: 'Жест Shaka', count: 2 };
+            }
+
+            // 5. Жест 🤟 Любовь / Рок (I Love You / Rock)
+            if ((isThumbExtended && isIndexUp && !isMiddleUp && !isRingUp && isPinkyUp) ||
+                (!isThumbExtended && isIndexUp && !isMiddleUp && !isRingUp && isPinkyUp)) {
+                const isIly = isThumbExtended;
+                return {
+                    key: 'rock_ily',
+                    emoji: isIly ? '🤟' : '🤘',
+                    name: isIly ? 'Любовь / Рок' : 'Рок (Коза)',
+                    desc: isIly ? 'I Love You / Rock' : 'Рок-жест',
+                    count: fingersCount
+                };
+            }
+
+            // 6. Жест ✌️ Мир / Победа (Victory)
+            if (!isThumbExtended && isIndexUp && isMiddleUp && !isRingUp && !isPinkyUp) {
+                return { key: 'victory', emoji: '✌️', name: 'Мир / Победа', desc: 'Показано пальцев: 2', count: 2 };
+            }
+
+            // 7. Жест ☝️ Указательный палец вверх (или счёт 1)
+            if (!isThumbExtended && isIndexUp && !isMiddleUp && !isRingUp && !isPinkyUp) {
+                return { key: 'index_up', emoji: '☝️', name: 'Указательный вверх', desc: 'Внимание / Счёт: 1', count: 1 };
+            }
+
+            // 8. Жест ✋ Открытая ладонь (Привет / Стоп / 5)
+            if (isThumbExtended && isIndexUp && isMiddleUp && isRingUp && isPinkyUp) {
+                return { key: 'open_palm', emoji: '✋', name: 'Открытая ладонь', desc: 'Привет / Стоп (5 пальцев)', count: 5 };
+            }
+
+            // 9. Счёт на пальцах (1, 2, 3, 4, 5)
+            const numberEmojis = ['0️⃣', '1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣'];
+            return {
+                key: `count_${fingersCount}`,
+                emoji: numberEmojis[fingersCount] || '✋',
+                name: `Счёт: ${fingersCount}`,
+                desc: `Поднято пальцев: ${fingersCount}`,
+                count: fingersCount
+            };
+        }
+
+        /**
+         * Обновление UI-карточки для конкретной руки.
+         */
+        function updateHandCard(els, gesture) {
+            if (!gesture) {
+                els.emoji.textContent = '—';
+                els.name.textContent = 'Не обнаружена';
+                els.desc.textContent = 'Покажите руку в кадре';
+                els.count.textContent = 'Пальцев: 0';
+                els.emoji.classList.remove('scale-105');
+                return;
+            }
+            els.emoji.textContent = gesture.emoji;
+            els.name.textContent = gesture.name;
+            els.desc.textContent = gesture.desc;
+            els.count.textContent = `Пальцев: ${gesture.count}`;
+            els.emoji.classList.add('scale-105');
+        }
+
+        /**
+         * Добавление записи в журнал истории жестов (с анти-спамом).
+         */
+        function logGestureIfChanged(handKey, handLabel, gesture) {
+            const now = Date.now();
+            const prev = lastLoggedGesture[handKey];
+
+            // Записываем только если жест изменился и прошло хотя бы 900 мс с предыдущего лога этой же руки
+            if (prev.key !== gesture.key && (now - prev.time > 900)) {
+                prev.key = gesture.key;
+                prev.time = now;
+
+                if (emptyHistory) {
+                    emptyHistory.classList.add('hidden');
+                }
+
+                const timeStr = new Date().toLocaleTimeString('ru-RU', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit'
+                });
+
+                const badgeClass = handKey === 'Left'
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                    : 'bg-purple-500/15 text-purple-300 border-purple-500/30';
+
+                const item = document.createElement('div');
+                item.className = 'animate-slide-in flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 hover:bg-slate-800/90 transition';
+                item.innerHTML = `
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="text-xl">${gesture.emoji}</span>
+                        <div class="min-w-0">
+                            <div class="text-xs font-semibold text-white truncate">${gesture.name}</div>
+                            <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium border ${badgeClass}">${handLabel}</span>
+                        </div>
+                    </div>
+                    <span class="text-[11px] text-slate-400 font-mono shrink-0">${timeStr}</span>
+                `;
+
+                historyList.insertBefore(item, historyList.firstChild);
+
+                // Ограничиваем журнал до 30 последних записей
+                while (historyList.children.length > 31) {
+                    historyList.removeChild(historyList.lastChild);
+                }
+            }
+        }
+
+        /**
+         * Отрисовка неонового скелета поверх канваса.
+         */
+        function drawNeonSkeleton(ctx, landmarks, isLeft) {
+            const lineColor = isLeft ? '#00f2fe' : '#a855f7';
+            const glowColor = isLeft ? 'rgba(0, 242, 254, 0.85)' : 'rgba(168, 85, 247, 0.85)';
+
+            ctx.save();
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 12;
+
+            // Соединения костей
+            drawConnectors(ctx, landmarks, HAND_CONNECTIONS, {
+                color: lineColor,
+                lineWidth: 3.5
+            });
+
+            // Ключевые точки (суставы)
+            drawLandmarks(ctx, landmarks, {
+                color: '#ffffff',
+                fillColor: lineColor,
+                lineWidth: 1.5,
+                radius: 3.8
+            });
+
+            ctx.restore();
+        }
+
+        /**
+         * Обработчик результатов от MediaPipe Hands.
+         */
+        function onResults(results) {
+            if (!isCameraActive) return;
+
+            if (!isModelLoaded) {
+                isModelLoaded = true;
+                loadingOverlay.classList.add('hidden');
+            }
+
+            // Подгоняем размер канваса под реальное разрешение видеопотока
+            if (videoElement.videoWidth && videoElement.videoHeight) {
+                if (canvasElement.width !== videoElement.videoWidth || canvasElement.height !== videoElement.videoHeight) {
+                    canvasElement.width = videoElement.videoWidth;
+                    canvasElement.height = videoElement.videoHeight;
+                }
+            }
+
+            const width = canvasElement.width;
+            const height = canvasElement.height;
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, width, height);
+
+            // Отрисовка видеофона или черного фона (режим «Только скелет»)
+            if (toggleVideoBg.checked && results.image) {
+                canvasCtx.drawImage(results.image, 0, 0, width, height);
+            } else {
+                canvasCtx.fillStyle = '#070b14';
+                canvasCtx.fillRect(0, 0, width, height);
+                // Легкая сетка для киберпанк-эстетики в режиме только скелета
+                canvasCtx.strokeStyle = 'rgba(0, 242, 254, 0.06)';
+                canvasCtx.lineWidth = 1;
+                const step = 40;
+                for (let x = 0; x < width; x += step) {
+                    canvasCtx.beginPath(); canvasCtx.moveTo(x, 0); canvasCtx.lineTo(x, height); canvasCtx.stroke();
+                }
+                for (let y = 0; y < height; y += step) {
+                    canvasCtx.beginPath(); canvasCtx.moveTo(0, y); canvasCtx.lineTo(width, y); canvasCtx.stroke();
+                }
+            }
+
+            let leftFound = false;
+            let rightFound = false;
+
+            if (results.multiHandLandmarks && results.multiHandedness) {
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    const handedness = results.multiHandedness[i];
+
+                    // Поскольку видео отзеркалено по горизонтали (CSS scaleX(-1)),
+                    // MediaPipe возвращает зеркальную метку; инвертируем её для естественного восприятия.
+                    const rawLabel = handedness.label; // 'Left' или 'Right'
+                    const isUserLeft = (rawLabel === 'Right');
+                    const handKey = isUserLeft ? 'Left' : 'Right';
+                    const handLabelRu = isUserLeft ? 'Левая рука' : 'Правая рука';
+
+                    // Рисуем неоновый скелет, если включен переключатель
+                    if (toggleSkeleton.checked) {
+                        drawNeonSkeleton(canvasCtx, landmarks, isUserLeft);
+                    }
+
+                    // Распознаем жест
+                    const gesture = recognizeGesture(landmarks);
+
+                    if (isUserLeft) {
+                        leftFound = true;
+                        updateHandCard(leftEls, gesture);
+                        logGestureIfChanged('Left', handLabelRu, gesture);
+                    } else {
+                        rightFound = true;
+                        updateHandCard(rightEls, gesture);
+                        logGestureIfChanged('Right', handLabelRu, gesture);
+                    }
+                }
+            }
+
+            if (!leftFound) updateHandCard(leftEls, null);
+            if (!rightFound) updateHandCard(rightEls, null);
+
+            canvasCtx.restore();
+        }
+
+        /**
+         * Инициализация MediaPipe Hands.
+         */
+        function initHands() {
+            if (handsInstance) return handsInstance;
+
+            handsInstance = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            handsInstance.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.65,
+                minTrackingConfidence: 0.6
+            });
+
+            handsInstance.onResults(onResults);
+            return handsInstance;
+        }
+
+        /**
+         * Показ понятного сообщения об ошибке камеры.
+         */
+        function showCameraError(err) {
+            let msg = 'Не удалось подключиться к веб-камере.';
+            if (err && err.name === 'NotAllowedError') {
+                msg = 'Доступ к камере запрещён. Нажмите на значок замка/камеры в адресной строке браузера, разрешите доступ и попробуйте снова.';
+            } else if (err && err.name === 'NotFoundError') {
+                msg = 'Веб-камера не найдена. Подключите камеру к устройству и повторите попытку.';
+            } else if (err && err.name === 'NotReadableError') {
+                msg = 'Камера уже используется другим приложением (например, Zoom, Telegram или другой вкладкой).';
+            }
+            errorMessage.textContent = msg;
+            errorOverlay.classList.remove('hidden');
+            loadingOverlay.classList.add('hidden');
+            placeholderOverlay.classList.add('hidden');
+        }
+
+        /**
+         * Включение камеры и запуск трекинга.
+         */
+        async function startCamera() {
+            errorOverlay.classList.add('hidden');
+            placeholderOverlay.classList.add('hidden');
+            loadingOverlay.classList.remove('hidden');
+
+            try {
+                // Явный запрос потока для надежного отлова ошибок разрешений
+                mediaStream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: 'user',
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: false
+                });
+
+                videoElement.srcObject = mediaStream;
+                await videoElement.play();
+
+                initHands();
+
+                cameraInstance = new Camera(videoElement, {
+                    onFrame: async () => {
+                        if (isCameraActive && handsInstance) {
+                            await handsInstance.send({ image: videoElement });
+                        }
+                    },
+                    width: 1280,
+                    height: 720
+                });
+
+                isCameraActive = true;
+                await cameraInstance.start();
+
+                // Обновление UI кнопки и статуса
+                cameraBtnText.textContent = 'Выключить камеру';
+                toggleCameraBtn.classList.remove('from-cyan-500', 'to-blue-600', 'hover:from-cyan-400', 'hover:to-blue-500', 'text-slate-950');
+                toggleCameraBtn.classList.add('from-rose-500', 'to-red-600', 'hover:from-rose-400', 'hover:to-red-500', 'text-white');
+                statusDot.classList.remove('bg-slate-500');
+                statusDot.classList.add('bg-emerald-400', 'shadow-[0_0_8px_#34d399]');
+                statusText.textContent = 'Камера активна';
+
+            } catch (err) {
+                console.error('Ошибка камеры:', err);
+                stopCamera();
+                showCameraError(err);
+            }
+        }
+
+        /**
+         * Выключение камеры и сброс состояния.
+         */
+        function stopCamera() {
+            isCameraActive = false;
+
+            if (cameraInstance) {
+                try { cameraInstance.stop(); } catch (_) {}
+                cameraInstance = null;
+            }
+
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                mediaStream = null;
+            }
+
+            videoElement.srcObject = null;
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            // Сброс карточек рук
+            updateHandCard(leftEls, null);
+            updateHandCard(rightEls, null);
+
+            // Обновление UI
+            loadingOverlay.classList.add('hidden');
+            placeholderOverlay.classList.remove('hidden');
+
+            cameraBtnText.textContent = 'Включить камеру';
+            toggleCameraBtn.classList.remove('from-rose-500', 'to-red-600', 'hover:from-rose-400', 'hover:to-red-500', 'text-white');
+            toggleCameraBtn.classList.add('from-cyan-500', 'to-blue-600', 'hover:from-cyan-400', 'hover:to-blue-500', 'text-slate-950');
+            statusDot.classList.remove('bg-emerald-400', 'shadow-[0_0_8px_#34d399]');
+            statusDot.classList.add('bg-slate-500');
+            statusText.textContent = 'Камера выключена';
+        }
+
+        // Обработчики событий
+        toggleCameraBtn.addEventListener('click', () => {
+            if (isCameraActive) {
+                stopCamera();
+            } else {
+                startCamera();
+            }
+        });
+
+        retryBtn.addEventListener('click', () => {
+            startCamera();
+        });
+
+        clearHistoryBtn.addEventListener('click', () => {
+            // Удаляем все записи, кроме элемента emptyHistory
+            Array.from(historyList.children).forEach(child => {
+                if (child.id !== 'emptyHistory') {
+                    historyList.removeChild(child);
+                }
+            });
+            emptyHistory.classList.remove('hidden');
+            lastLoggedGesture.Left = { key: null, time: 0 };
+            lastLoggedGesture.Right = { key: null, time: 0 };
+        });
+
+        // Корректная остановка камеры при закрытии вкладки
+        window.addEventListener('beforeunload', stopCamera);
+    </script>
+</body>
+</html>
